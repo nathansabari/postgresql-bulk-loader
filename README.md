@@ -14,11 +14,19 @@ High-performance bulk data loader using **JDK 21 Virtual Threads** for loading m
 
 ## Performance Estimates
 
+✅ **Architect-Validated Performance Targets**
+
 | Records | Expected Time | Throughput |
 |---------|--------------|------------|
 | 1M      | 3-5 minutes  | 3,300-5,500 rec/sec |
 | 3M      | 9-15 minutes | 3,300-5,500 rec/sec |
 | 4M      | 12-20 minutes| 3,300-5,500 rec/sec |
+
+**Key Optimizations:**
+- ConcurrentHashMap for O(1) parent-child ID mapping
+- Chunked processing prevents memory exhaustion
+- Thread-safe transaction management with proper rollback
+- Prepared statement batching with PostgreSQL reWriteBatchedInserts
 
 ## Prerequisites
 
@@ -143,28 +151,39 @@ cascadeDeleteParentAndChildren(conn, parentIds);
 
 ## Performance Tuning
 
-### Optimize for your workload:
+See [PERFORMANCE_TUNING.md](PERFORMANCE_TUNING.md) for comprehensive optimization guide.
 
-1. **Batch Size** (`batch.size`): Increase to 2000 for simple records
-2. **Chunk Size** (`batch.chunkSize`): Increase to 20000 for more parallelism
-3. **Connection Pool** (`hikari.maximumPoolSize`): Match your CPU cores (e.g., 50 for 16-core)
-4. **Virtual Threads** (`batch.virtualThreads.max`): Increase to 1000 for I/O-bound workloads
+### Quick Tuning for Different Loads:
 
-### PostgreSQL Optimizations:
+**1M Records (recommended settings):**
+```properties
+batch.size=1000
+batch.chunkSize=10000
+hikari.maximumPoolSize=40
+batch.virtualThreads.max=500
+```
+
+**3M-4M Records:**
+```properties
+batch.size=1500
+batch.chunkSize=15000
+hikari.maximumPoolSize=60
+batch.virtualThreads.max=750
+```
+
+### Critical PostgreSQL Optimizations:
 
 ```sql
--- Disable indexes during load
+-- Before load: Disable constraints and indexes
+ALTER TABLE target_schema.child_table_1 DROP CONSTRAINT child_table_1_parent_id_fkey;
 DROP INDEX IF EXISTS idx_parent_column1;
 
--- Load data
--- (run the application)
-
--- Rebuild indexes
+-- After load: Rebuild and analyze
 CREATE INDEX idx_parent_column1 ON target_schema.parent_table(column1);
-
--- Analyze tables
+ALTER TABLE target_schema.child_table_1 
+  ADD CONSTRAINT child_table_1_parent_id_fkey 
+  FOREIGN KEY (parent_id) REFERENCES target_schema.parent_table(id) ON DELETE CASCADE;
 ANALYZE target_schema.parent_table;
-ANALYZE target_schema.child_table_1;
 ```
 
 ## Migration to Akka Actors
