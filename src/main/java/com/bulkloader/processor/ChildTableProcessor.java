@@ -28,11 +28,8 @@ public class ChildTableProcessor {
         this.metrics = metrics;
     }
 
-    public void loadAndInsertChildRecords(List<ParentRecord> parentRecords) throws InterruptedException, ExecutionException {
-        logger.info("Starting child table processing for {} parent records...", parentRecords.size());
-        
-        Map<Long, Long> sourceIdToTargetIdMap = parentRecords.stream()
-            .collect(Collectors.toMap(ParentRecord::getSourceId, ParentRecord::getId));
+    public void loadAndInsertChildRecords(Map<Long, Long> sourceIdToTargetIdMap) throws InterruptedException, ExecutionException {
+        logger.info("Starting child table processing for {} parent records...", sourceIdToTargetIdMap.size());
         
         String[] childTables = getChildTableNames();
         
@@ -60,62 +57,114 @@ public class ChildTableProcessor {
     private long processChildTable(String childTable, Map<Long, Long> sourceIdToTargetIdMap) {
         logger.info("Processing child table: {}", childTable);
         long recordsInserted = 0;
+        Connection conn = null;
         
-        try (Connection conn = dbConfig.getConnection()) {
-            List<ChildRecord> childRecords = fetchChildRecordsFromStaging(conn, childTable);
+        try {
+            conn = dbConfig.getConnection();
+            long totalRecords = getChildTableRecordCount(conn, childTable);
+            logger.info("Total child records to process for {}: {}", childTable, totalRecords);
             
-            if (!childRecords.isEmpty()) {
-                for (ChildRecord child : childRecords) {
-                    Long targetParentId = sourceIdToTargetIdMap.get(child.getParentId());
-                    if (targetParentId != null) {
-                        child.setParentId(targetParentId);
+            int chunkSize = config.getChunkSize();
+            long numChunks = (totalRecords + chunkSize - 1) / chunkSize;
+            
+            for (long i = 0; i < numChunks; i++) {
+                long offset = i * chunkSize;
+                long limit = Math.min(chunkSize, totalRecords - offset);
+                
+                List<ChildRecord> childRecords = fetchChildRecordsFromStagingChunked(conn, childTable, offset, limit);
+                
+                if (!childRecords.isEmpty()) {
+                    for (ChildRecord child : childRecords) {
+                        Long targetParentId = sourceIdToTargetIdMap.get(child.getParentId());
+                        if (targetParentId != null) {
+                            child.setParentId(targetParentId);
+                        }
+                    }
+                    
+                    long inserted = insertChildRecordsBatch(conn, childTable, childRecords);
+                    recordsInserted += inserted;
+                    
+                    if ((i + 1) % config.getCommitEveryBatch() == 0) {
+                        conn.commit();
+                        logger.debug("Committed batch {} of {} for {}", i + 1, numChunks, childTable);
                     }
                 }
-                
-                recordsInserted = insertChildRecordsBatch(conn, childTable, childRecords);
-                conn.commit();
-                
-                metrics.incrementChildRecords(recordsInserted);
-                metrics.incrementBatchesProcessed();
-                
-                logger.info("Inserted {} records into child table: {}", recordsInserted, childTable);
             }
+            
+            conn.commit();
+            
+            metrics.incrementChildRecords(recordsInserted);
+            metrics.incrementBatchesProcessed();
+            
+            logger.info("Inserted {} records into child table: {}", recordsInserted, childTable);
         } catch (SQLException e) {
             logger.error("Error processing child table {}: {}", childTable, e.getMessage(), e);
             metrics.incrementErrorCount();
-            try (Connection conn = dbConfig.getConnection()) {
-                conn.rollback();
-            } catch (SQLException rollbackEx) {
-                logger.error("Error during rollback: {}", rollbackEx.getMessage());
+            if (conn != null) {
+                try {
+                    conn.rollback();
+                    logger.info("Transaction rolled back for child table {}", childTable);
+                } catch (SQLException rollbackEx) {
+                    logger.error("Error during rollback: {}", rollbackEx.getMessage());
+                }
+            }
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.close();
+                } catch (SQLException e) {
+                    logger.error("Error closing connection: {}", e.getMessage());
+                }
             }
         }
         
         return recordsInserted;
     }
 
-    private List<ChildRecord> fetchChildRecordsFromStaging(Connection conn, String childTable) throws SQLException {
+    private List<ChildRecord> fetchChildRecordsFromStagingChunked(Connection conn, String childTable, long offset, long limit) throws SQLException {
         List<ChildRecord> records = new ArrayList<>();
         
         String sql = String.format(
-            "SELECT parent_id, child_column1, child_column2, child_column3 FROM %s.%s ORDER BY id",
+            "SELECT parent_id, child_column1, child_column2, child_column3 FROM %s.%s ORDER BY id LIMIT ? OFFSET ?",
+            config.getSourceSchema(),
+            childTable
+        );
+        
+        try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setLong(1, limit);
+            pstmt.setLong(2, offset);
+            
+            try (ResultSet rs = pstmt.executeQuery()) {
+                while (rs.next()) {
+                    ChildRecord record = new ChildRecord();
+                    record.setParentId(rs.getLong("parent_id"));
+                    record.setChildColumn1(rs.getString("child_column1"));
+                    record.setChildColumn2(rs.getString("child_column2"));
+                    record.setChildColumn3(rs.getInt("child_column3"));
+                    record.setTableName(childTable);
+                    records.add(record);
+                }
+            }
+        }
+        
+        return records;
+    }
+    
+    private long getChildTableRecordCount(Connection conn, String childTable) throws SQLException {
+        String countSql = String.format(
+            "SELECT COUNT(*) FROM %s.%s",
             config.getSourceSchema(),
             childTable
         );
         
         try (Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery(sql)) {
-            while (rs.next()) {
-                ChildRecord record = new ChildRecord();
-                record.setParentId(rs.getLong("parent_id"));
-                record.setChildColumn1(rs.getString("child_column1"));
-                record.setChildColumn2(rs.getString("child_column2"));
-                record.setChildColumn3(rs.getInt("child_column3"));
-                record.setTableName(childTable);
-                records.add(record);
+             ResultSet rs = stmt.executeQuery(countSql)) {
+            if (rs.next()) {
+                return rs.getLong(1);
             }
         }
         
-        return records;
+        return 0;
     }
 
     private long insertChildRecordsBatch(Connection conn, String childTable, List<ChildRecord> records) throws SQLException {

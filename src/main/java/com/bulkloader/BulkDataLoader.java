@@ -3,14 +3,13 @@ package com.bulkloader;
 import com.bulkloader.cleanup.DataCleanup;
 import com.bulkloader.config.AppConfig;
 import com.bulkloader.config.DatabaseConfig;
-import com.bulkloader.model.ParentRecord;
 import com.bulkloader.processor.ChildTableProcessor;
 import com.bulkloader.processor.ParentTableProcessor;
 import com.bulkloader.util.PerformanceMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.List;
+import java.util.Map;
 
 public class BulkDataLoader {
     private static final Logger logger = LoggerFactory.getLogger(BulkDataLoader.class);
@@ -84,13 +83,13 @@ public class BulkDataLoader {
             metrics.start();
             
             ParentTableProcessor parentProcessor = new ParentTableProcessor(config, dbConfig, metrics);
-            List<ParentRecord> parentRecords = parentProcessor.loadAndInsertParentRecords();
+            Map<Long, Long> sourceToTargetIdMap = parentProcessor.loadAndInsertParentRecords();
             
-            logger.info("Parent records loaded: {}", parentRecords.size());
+            logger.info("Parent records loaded: {}", sourceToTargetIdMap.size());
             dbConfig.logPoolStats();
             
             ChildTableProcessor childProcessor = new ChildTableProcessor(config, dbConfig, metrics);
-            childProcessor.loadAndInsertChildRecords(parentRecords);
+            childProcessor.loadAndInsertChildRecords(sourceToTargetIdMap);
             
             logger.info("Child records loaded successfully");
             dbConfig.logPoolStats();

@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 
 public class ParentTableProcessor {
@@ -25,49 +26,53 @@ public class ParentTableProcessor {
         this.metrics = metrics;
     }
 
-    public List<ParentRecord> loadAndInsertParentRecords() throws SQLException, InterruptedException, ExecutionException {
+    public Map<Long, Long> loadAndInsertParentRecords() throws SQLException, InterruptedException, ExecutionException {
         logger.info("Starting parent table processing...");
         
         long totalRecords = getTotalRecordCount();
         logger.info("Total parent records to process: {}", totalRecords);
         
-        List<ParentRecord> allInsertedRecords = new CopyOnWriteArrayList<>();
+        ConcurrentHashMap<Long, Long> sourceToTargetIdMap = new ConcurrentHashMap<>();
         
         int chunkSize = config.getChunkSize();
         long numChunks = (totalRecords + chunkSize - 1) / chunkSize;
         
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<List<ParentRecord>>> futures = new ArrayList<>();
+            List<Future<Void>> futures = new ArrayList<>();
             
             for (long i = 0; i < numChunks; i++) {
                 long offset = i * chunkSize;
                 long limit = Math.min(chunkSize, totalRecords - offset);
                 
-                Future<List<ParentRecord>> future = executor.submit(() -> 
-                    processChunk(offset, limit, totalRecords)
-                );
+                Future<Void> future = executor.submit(() -> {
+                    processChunk(offset, limit, totalRecords, sourceToTargetIdMap);
+                    return null;
+                });
                 futures.add(future);
             }
             
-            for (Future<List<ParentRecord>> future : futures) {
-                List<ParentRecord> chunkRecords = future.get();
-                allInsertedRecords.addAll(chunkRecords);
+            for (Future<Void> future : futures) {
+                future.get();
             }
         }
         
-        logger.info("Parent table processing completed. Total records inserted: {}", allInsertedRecords.size());
-        return allInsertedRecords;
+        logger.info("Parent table processing completed. Total records inserted: {}", sourceToTargetIdMap.size());
+        return sourceToTargetIdMap;
     }
 
-    private List<ParentRecord> processChunk(long offset, long limit, long totalRecords) {
-        List<ParentRecord> insertedRecords = new ArrayList<>();
-        
-        try (Connection conn = dbConfig.getConnection()) {
+    private void processChunk(long offset, long limit, long totalRecords, ConcurrentHashMap<Long, Long> sourceToTargetIdMap) {
+        Connection conn = null;
+        try {
+            conn = dbConfig.getConnection();
             List<ParentRecord> records = fetchRecordsFromStaging(conn, offset, limit);
             
             if (!records.isEmpty()) {
-                insertedRecords = insertParentRecordsBatch(conn, records);
+                List<ParentRecord> insertedRecords = insertParentRecordsBatch(conn, records);
                 conn.commit();
+                
+                for (ParentRecord record : insertedRecords) {
+                    sourceToTargetIdMap.put(record.getSourceId(), record.getId());
+                }
                 
                 metrics.incrementRecordsProcessed(insertedRecords.size());
                 metrics.incrementParentRecords(insertedRecords.size());
@@ -80,14 +85,23 @@ public class ParentTableProcessor {
         } catch (SQLException e) {
             logger.error("Error processing chunk at offset {}: {}", offset, e.getMessage(), e);
             metrics.incrementErrorCount();
-            try (Connection conn = dbConfig.getConnection()) {
-                conn.rollback();
-            } catch (SQLException rollbackEx) {
-                logger.error("Error during rollback: {}", rollbackEx.getMessage());
+            if (conn != null) {
+                try {
+                    conn.rollback();
+                    logger.info("Transaction rolled back for chunk at offset {}", offset);
+                } catch (SQLException rollbackEx) {
+                    logger.error("Error during rollback: {}", rollbackEx.getMessage());
+                }
+            }
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.close();
+                } catch (SQLException e) {
+                    logger.error("Error closing connection: {}", e.getMessage());
+                }
             }
         }
-        
-        return insertedRecords;
     }
 
     private List<ParentRecord> fetchRecordsFromStaging(Connection conn, long offset, long limit) throws SQLException {

@@ -1,3 +1,30 @@
 modules = ["java-jdk-21"]
 [agent]
 expertMode = true
+
+[nix]
+channel = "stable-25_05"
+packages = ["maven"]
+
+[workflows]
+runButton = "Project"
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Info"
+
+[[workflows.workflow]]
+name = "Info"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "bash run-example.sh"
+
+[workflows.workflow.metadata]
+outputType = "console"
