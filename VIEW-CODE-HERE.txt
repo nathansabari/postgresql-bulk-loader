@@ -1,0 +1,40 @@
+================================================================================
+POSTGRESQL BULK DATA LOADER - CODE LOCATION
+================================================================================
+
+All your Java source code is located in:
+
+  src/main/java/com/bulkloader/
+
+Main Files:
+  1. BulkDataLoader.java           - Main application class
+  2. ParentTableProcessor.java     - Parent table loader (Virtual Threads)
+  3. ChildTableProcessor.java      - Child table loader  
+  4. DataCleanup.java              - Data deletion module
+  5. DatabaseConfig.java           - HikariCP connection pool
+  6. AppConfig.java                - Configuration loader
+  7. PerformanceMetrics.java       - Metrics tracking
+  8. ParentRecord.java             - Parent entity model
+  9. ChildRecord.java              - Child entity model
+
+Documentation:
+  - README.md                      - Complete usage guide
+  - ARCHITECTURE.md                - Technical design
+  - PERFORMANCE_TUNING.md          - Optimization guide
+  
+Built JAR File:
+  - target/postgresql-bulk-loader-1.0.0.jar (2.4MB)
+
+To view any file, in Replit Shell type:
+  cat src/main/java/com/bulkloader/BulkDataLoader.java
+
+To download all code:
+  Download file: postgresql-bulk-loader-complete.tar.gz
+
+To push to GitHub:
+  Run in Shell: git remote add origin https://github.com/nathansabari/postgresql-bulk-loader.git
+  Then: git push -u origin main
+
+================================================================================
+Total: 1,244 lines of Java code across 9 files
+================================================================================
